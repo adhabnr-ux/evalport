@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "google-adk-openeval-adapter"
+version = "0.1.0"
+description = "Convert Google ADK and agentevals EvalSets to EvalPort"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+dependencies = ["evalport-sdk>=1.0.0"]
+
+[project.optional-dependencies]
+adk = ["google-adk[eval]>=2.13.0,<3"]
+test = ["pytest", "google-adk-openeval-adapter[adk]"]
+
+[project.urls]
+Source = "https://github.com/adhabnr-ux/evalport/tree/main/adapters/google-adk-openeval-adapter"
+
+[tool.setuptools.packages.find]
+where = ["src"]
