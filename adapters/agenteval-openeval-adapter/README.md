@@ -20,11 +20,7 @@ pip install "agenteval-openeval-adapter @ git+https://github.com/adhabnr-ux/eval
 
 Not yet published to PyPI — installs directly from source via pip's `git+`/`#subdirectory=` support, same as this repo's other adapters.
 
-**A note on `evalport-sdk` versions:** `Result.attempt` and `ResultSet.isolation` — the fields this adapter's whole mapping depends on — were added to the spec in `1.0.0-rc.5` ([Discussion #22](https://github.com/adhabnr-ux/evalport/discussions/22)) and to `evalport-sdk` in `1.3.0`. As of this writing, PyPI still serves `evalport-sdk==1.0.0` (pre-dating that change) — see `sdk/python/pyproject.toml`'s own note on this. Until a `1.3.0+` release is published, install `evalport-sdk` from source too:
-
-```bash
-pip install "evalport-sdk @ git+https://github.com/adhabnr-ux/evalport.git#subdirectory=sdk/python"
-```
+The adapter depends on `evalport-sdk>=1.3.0` for attempt and isolation support. Pip installs it automatically.
 
 ## Usage
 
@@ -46,21 +42,23 @@ with open("result_set.json", "w") as f:
     json.dump(result_set, f, indent=2)
 ```
 
+AgentEval's `SuiteReport` records attempts but does not say whether they shared a session. By default, `to_openeval(report)` omits `isolation`. If you know the session policy, pass it explicitly, for example `to_openeval(report, isolation="shared")`. Use `"fresh"` only when each attempt started a new session. Export different policies as separate ResultSets.
+
 ## What the mapping preserves
 
 | AgentEval (`src/core/types.ts`, `src/core/trace.ts`) | EvalPort `ResultSet` |
 |---|---|
 | `ScenarioRunSummary.perRun[i]` (one of N runs of a scenario) | `Result` with `attempt: i+1`, sharing `test_case_id` |
-| Fresh agent invocation per run (`runner.ts`'s `runOnce`) | `ResultSet.isolation: "fresh"` |
+| Optional `isolation` keyword argument | `ResultSet.isolation` (omitted when unspecified) |
 | `ScenarioResult.trace.finalText` / `.error` | `Result.actual_output` / `Result.error` |
 | `AssertionResult` (per-assertion pass/fail) | `GraderResult` with `type: "agenteval_<kind>"` — open, non-well-known (see below) |
 | `ScenarioResult.judge` (LLM-as-judge, self-consistency voting) | `GraderResult` with `grader_id: "judge"`, `type: "agenteval_llm_judge"`, `score` = vote fraction |
-| `ScenarioRunSummary.determinism` | `ResultSet.summary["scenarios"][scenario_id]["determinism"]` — preserved explicitly, not left implicit in the attempts |
+| `ScenarioRunSummary.determinism` | `ResultSet.metadata["agenteval"]["scenarios"][scenario_id]["determinism"]` |
 
 Two changes from the original issue's sketch, both from maintainer review on agenteval#13:
 
 - **The judge outcome is included.** The original sketch's `grader_results` only covered `assertions`, dropping `perRun[].judge` entirely. `_judge_grader_result()` now maps it, using the self-consistency vote fraction (`passingVotes / votes`) as `score` — and `None`, not a fabricated `0.0`, when `votes` is `0` (AgentEval's own fail-closed case when a scenario declares a judge but no LLM client was supplied to the runner).
-- **Determinism is explicit, not implicit.** Rather than making a consumer recompute `passingRuns / totalRuns` by counting passing `attempt`s, `to_openeval()` writes every scenario's `determinism`, `total_runs`, `passing_runs`, and overall `pass` straight into `ResultSet.summary`.
+- **Per-scenario metrics are preserved.** If you read `summary.scenarios` in earlier exports, switch to `metadata.agenteval.scenarios`. Each scenario still has `determinism`, `total_runs`, `passing_runs` and `pass`. The [ResultSet schema](../../schema/resultset.json) limits `summary` to aggregate fields.
 
 ## What doesn't round-trip (being upfront about it)
 
@@ -72,6 +70,8 @@ AgentEval's assertion `kind`s become `GraderResult.type` values like `agenteval_
 pip install -e ".[test]"
 pytest tests/
 ```
+
+The `test` extra includes `jsonschema` to validate exports against `schema/resultset.json` in the EvalPort checkout.
 
 Tests build fixtures matching AgentEval's real `Scenario`/`ScenarioResult`/`ScenarioRunSummary`/`SuiteReport`/`AgentTrace` shapes (read directly from `src/core/types.ts` and `src/core/trace.ts`), including determinism sampling with mixed pass/fail runs, judge outcomes (including the zero-votes fail-closed case), assertion-kind mapping, run errors, and multi-scenario attempt-uniqueness — and validate every produced document against `openeval.validate.validate_result_set`.
 

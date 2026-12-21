@@ -1,3 +1,8 @@
+import json
+from importlib.util import find_spec
+from pathlib import Path
+
+import pytest
 from openeval.validate import validate_result_set
 
 from agenteval_openeval_adapter import to_openeval
@@ -74,9 +79,8 @@ def _suite_report(scenarios, generated_at="2026-09-01T12:00:00.000Z", config=Non
     }
 
 
-def test_attempt_numbers_and_isolation_for_determinism_sampling():
-    """The core mapping this adapter exists for: N runs of one scenario ->
-    N Results sharing test_case_id, attempt 1..N, isolation "fresh"."""
+def test_attempt_numbers_do_not_imply_session_isolation() -> None:
+    """Repeated calls to the same adapter can share session state."""
     per_run = [
         _scenario_result("s1", True, assertions=[_assertion_result("tool_called", True)]),
         _scenario_result("s1", True, assertions=[_assertion_result("tool_called", True)]),
@@ -86,10 +90,40 @@ def test_attempt_numbers_and_isolation_for_determinism_sampling():
 
     rs = to_openeval(report)
 
-    assert rs["isolation"] == "fresh"
+    assert "isolation" not in rs
+    assert validate_result_set(rs).valid
     assert [r["attempt"] for r in rs["results"]] == [1, 2, 3]
     assert all(r["test_case_id"] == "s1" for r in rs["results"])
     assert [r["passed"] for r in rs["results"]] == [True, True, False]
+
+
+@pytest.mark.parametrize("mode", ["fresh", "shared", "per-worker"])
+def test_explicit_isolation_is_an_open_string(mode: str) -> None:
+    report = _suite_report([_scenario_run_summary("s1", [_scenario_result("s1", True)])])
+
+    rs = to_openeval(report, isolation=mode)
+
+    assert rs["isolation"] == mode
+    assert validate_result_set(rs).valid
+
+
+def test_non_string_isolation_is_rejected() -> None:
+    report = _suite_report([_scenario_run_summary("s1", [_scenario_result("s1", True)])])
+    with pytest.raises(TypeError, match="isolation must be a string"):
+        to_openeval(report, isolation=True)  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(find_spec("jsonschema") is None, reason="requires the test extra")
+def test_export_matches_resultset_schema() -> None:
+    from jsonschema import Draft202012Validator
+
+    schema = Path(__file__).resolve().parents[3] / "schema" / "resultset.json"
+    validator = Draft202012Validator(json.loads(schema.read_text(encoding="utf-8")))
+    runs = [_scenario_result("s1", True), _scenario_result("s1", False)]
+    report = _suite_report([_scenario_run_summary("s1", runs)])
+
+    validator.validate(to_openeval(report))
+    validator.validate(to_openeval(report, isolation="shared"))
 
 
 def test_judge_outcome_included_in_grader_results():
@@ -124,7 +158,7 @@ def test_judge_with_zero_votes_scores_none_not_zero():
     assert judge_gr["passed"] is False
 
 
-def test_determinism_preserved_explicitly_in_summary():
+def test_determinism_preserved_in_agenteval_metadata() -> None:
     """Maintainer feedback on agenteval#13: determinism is 'the headline
     metric of this tool' and must be preserved in summary metadata, not
     left implicit in the attempts."""
@@ -137,7 +171,10 @@ def test_determinism_preserved_explicitly_in_summary():
 
     rs = to_openeval(report)
 
-    s1_summary = rs["summary"]["scenarios"]["s1"]
+    assert "scenarios" not in rs["summary"]
+    assert rs["metadata"]["agenteval"]["config"] == report["config"]
+    s1_summary = rs["metadata"]["agenteval"]["scenarios"]["s1"]
+    assert s1_summary["pass"] is True
     assert s1_summary["determinism"] == 2 / 3
     assert s1_summary["total_runs"] == 3
     assert s1_summary["passing_runs"] == 2
@@ -192,6 +229,8 @@ def test_multi_scenario_attempts_stay_unique_and_document_validates():
 
     rs = to_openeval(report)
 
+    summaries = rs["metadata"]["agenteval"]["scenarios"]
+    assert {key: item["determinism"] for key, item in summaries.items()} == {"s1": 1, "s2": 2 / 3}
     keys = [(r["test_case_id"], r["attempt"]) for r in rs["results"]]
     assert len(keys) == len(set(keys))
 
