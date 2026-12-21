@@ -21,8 +21,7 @@ with no meaningful `asserts`, so `from_openeval` is intentionally not
 provided here -- see the discussion this adapter follows from at
 https://github.com/lokesh75-kank/agenteval/issues/13.
 
-Ground truth this module was written against (AgentEval main @ agenteval-core
-0.3.2, both read directly from source, not guessed):
+AgentEval report format (originally 0.3.2, verified with agenteval-core 0.6.0):
   - src/core/types.ts   (Scenario, ScenarioResult, ScenarioRunSummary, SuiteReport)
   - src/core/trace.ts   (AgentTrace, ToolCall, Citation)
   - src/report/json.ts  (renderJson: `JSON.stringify(report, ...)`, key-sorted --
@@ -160,6 +159,8 @@ def to_openeval(
     report: Dict[str, Any],
     run_id: Optional[str] = None,
     suite_id: str = "agenteval_suite",
+    *,
+    isolation: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Export an AgentEval `SuiteReport` (dict, as written by AgentEval's JSON
     reporter -- src/report/json.ts) to an EvalPort ResultSet (dict).
@@ -170,23 +171,22 @@ def to_openeval(
     run-tracking instead.
 
     Each AgentEval scenario's `perRun` entries become `attempt: 1..totalRuns`
-    Results sharing one `test_case_id`, with `ResultSet.isolation: "fresh"` --
-    AgentEval's `runOnce()` (src/core/runner.ts) invokes the adapter fresh on
-    every run with no shared state carried between runs, which is exactly
-    what `isolation: "fresh"` asserts.
+    Results sharing one `test_case_id`. Repeated calls to an adapter can
+    share state. Supply `isolation` (e.g. `"fresh"` or `"shared"`) only
+    when the session policy is known. By default the field is omitted.
 
-    Per-scenario `determinism` (passingRuns / totalRuns -- the headline
-    metric this tool exists to produce) is preserved explicitly in
-    `summary["scenarios"][scenario_id]`, not left for a consumer to
-    reconstruct by counting passing attempts. This was maintainer feedback
-    on the original proposal (agenteval#13): "worth preserving in summary
-    metadata rather than leaving it implicit in the attempts."
+    Per-scenario determinism and run counts are preserved in
+    `metadata["agenteval"]["scenarios"][scenario_id]`. The ResultSet
+    schema reserves `summary` for aggregate fields.
 
     Raises `ValueError` if `report` has no scenarios -- EvalPort's
     `ResultSet.results` is required and non-empty
     (`openeval.validate.validate_result_set`), and there is no honest empty
     ResultSet to emit for a report that ran nothing.
     """
+    if isolation is not None and not isinstance(isolation, str):
+        raise TypeError("isolation must be a string")
+
     scenarios = report.get("scenarios") or []
     if not scenarios:
         raise ValueError(
@@ -216,22 +216,26 @@ def to_openeval(
     generated_at = report.get("generatedAt")
     resolved_run_id = run_id or f"agenteval_{generated_at}" if generated_at else (run_id or "agenteval_run")
 
-    return {
+    result_set: Dict[str, Any] = {
         "version": OPENEVAL_VERSION,
         "suite_id": suite_id,
         "run_id": resolved_run_id,
         "started_at": generated_at,
-        "isolation": "fresh",
         "results": results,
         "summary": {
             "total": total,
             "passed": passing,
             "failed": failed,
             "pass_rate": pass_rate,
-            "scenarios": scenario_summaries,
         },
         "metadata": {
             "openeval": {"source": "agenteval"},
-            "agenteval": {"config": report.get("config") or {}},
+            "agenteval": {
+                "config": report.get("config") or {},
+                "scenarios": scenario_summaries,
+            },
         },
     }
+    if isolation is not None:
+        result_set["isolation"] = isolation
+    return result_set
